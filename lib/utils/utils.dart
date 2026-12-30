@@ -1,4 +1,5 @@
 import 'dart:io' as io;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -146,29 +147,81 @@ class Utils {
     }
   }
 
-  /// Write txt used to avoid drawtext not supporting special chars for location text
-  static Future<String> writeLocationTxt(String? location) async {
-    final String txtPath = '${AppPaths.internal}/location.txt';
+  static double locationOverlayPadding(double outlineWidth) =>
+      outlineWidth > 0 ? outlineWidth + 2 : 1;
 
-    logInfo(
-      '[Utils.writeLocationTxt()] - Writing location txt file to $txtPath',
-    );
+  /// Rasterizes the location through Flutter so system emoji fonts are used.
+  static Future<String> writeLocationOverlay(
+    String location, {
+    required Color color,
+    required Color outlineColor,
+    required double outlineWidth,
+    required double fontSize,
+  }) async {
+    final double padding = locationOverlayPadding(outlineWidth);
+    final TextPainter textPainter = TextPainter(
+      text: TextSpan(
+        text: location,
+        style: TextStyle(fontFamily: stampFontFamily, fontSize: fontSize),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
 
-    // Delete old txt files
-    StorageUtils.deleteFile(txtPath);
+    final int imageWidth = (textPainter.width + padding * 2).ceil();
+    final int imageHeight = (textPainter.height + padding * 2).ceil();
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final Canvas canvas = Canvas(recorder)..translate(padding, padding);
 
-    final io.File file = io.File(txtPath);
+    if (outlineWidth > 0) {
+      final TextPainter outlinedTextPainter = TextPainter(
+        text: TextSpan(
+          text: location,
+          style: TextStyle(
+            fontFamily: stampFontFamily,
+            fontSize: fontSize,
+            foreground: Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeJoin = StrokeJoin.round
+              ..strokeWidth = outlineWidth * 2
+              ..color = outlineColor,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      outlinedTextPainter.paint(canvas, Offset.zero);
+    }
 
-    // Line to be added to the txt
-    final String ffString = location?.isNotEmpty == true ? '$location\r' : '';
+    TextPainter(
+        text: TextSpan(
+          text: location,
+          style: TextStyle(
+            fontFamily: stampFontFamily,
+            fontSize: fontSize,
+            color: color,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )
+      ..layout()
+      ..paint(canvas, Offset.zero);
 
-    // Appending it to the txt
-    await file.writeAsString(ffString, mode: io.FileMode.append);
-    debugPrint('$location added to txt file');
-
-    logInfo('[Utils.writeLocationTxt()] - Text file written successfully!');
-
-    return txtPath;
+    final ui.Picture picture = recorder.endRecording();
+    final ui.Image image = await picture.toImage(imageWidth, imageHeight);
+    try {
+      final ByteData? pngData = await image.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+      if (pngData == null) {
+        throw StateError('Flutter could not encode the location overlay.');
+      }
+      final String imagePath = '${AppPaths.internal}/location-overlay.png';
+      await io.File(imagePath)
+          .writeAsBytes(pngData.buffer.asUint8List(), flush: true);
+      return imagePath;
+    } finally {
+      image.dispose();
+      picture.dispose();
+    }
   }
 
   /// Writes the date stamp to a txt file for drawtext's `textfile=`, which
@@ -603,10 +656,9 @@ class Utils {
     return allVideos;
   }
 
-  /// App languages whose dates (and usually place names) need letters
-  /// YuseiMagic doesn't have: Cyrillic, and Czech's č/ě/ř. Their date and
-  /// location stamps use a trimmed Noto Sans instead, since ffmpeg has no
-  /// per-glyph font fallback and would draw empty boxes.
+  /// App languages whose date stamps need letters YuseiMagic doesn't have:
+  /// Cyrillic, and Czech's č/ě/ř. Dates use a trimmed Noto Sans because FFmpeg
+  /// has no per-glyph fallback; location overlays use Flutter's font fallback.
   static const Set<String> _fallbackStampFontLanguages = {'ru', 'be', 'cs'};
 
   static bool get _usesFallbackStampFont =>
@@ -617,8 +669,7 @@ class Utils {
   static String get stampFontFamily =>
       _usesFallbackStampFont ? 'NotoSansDateStamp' : 'Magic';
 
-  /// Copies the font ffmpeg burns the date and location in with to storage
-  /// (once) and returns its path.
+  /// Copies the font FFmpeg burns the date in with to storage (once).
   static Future<String> copyFontToStorage() async {
     final bool useFallback = _usesFallbackStampFont;
     final String fontPath = useFallback

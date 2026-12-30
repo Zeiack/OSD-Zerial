@@ -253,13 +253,13 @@ class _SaveButtonState extends State<SaveButton> {
     // According to the ffmpeg docs, the x, y positions are relative to the top-left side of the output frame.
     final String datePosY = widget.isTextDate ? 'h-th-40' : '40';
     final String datePosX = widget.isTextDate ? '40' : 'w-tw-40';
-    const String locPosY = 'h-th-40';
-    const String locPosX = 'w-tw-40';
-
     const double dateTextSize = 40;
     const double locTextSize = 40;
 
-    String locale = '';
+    String locationInput = '';
+    String locationVideoFilter = '';
+    String locationVideoMap = '-map 1:v';
+    String? locationOverlayPath;
 
     // Copies text font for ffmpeg to storage if it was not copied yet
     final String fontPath = await Utils.copyFontToStorage();
@@ -320,12 +320,14 @@ class _SaveButtonState extends State<SaveButton> {
     await FFmpegKitConfig.setFontDirectory(fontPath, {});
 
     // If geotagging is enabled, we can allow the command to render the location text into the video
-    if (isGeotaggingEnabled) {
-      final String locationTextFilePath = await Utils.writeLocationTxt(
-        widget.userLocation,
+    if (isGeotaggingEnabled && widget.userLocation?.isNotEmpty == true) {
+      locationOverlayPath = await Utils.writeLocationOverlay(
+        widget.userLocation!,
+        color: widget.dateColor,
+        outlineColor: widget.textOutlineColor,
+        outlineWidth: widget.textOutlineWidth,
+        fontSize: locTextSize,
       );
-      locale =
-          ', drawtext=textfile=$locationTextFilePath:fontfile=$fontPath:fontsize=$locTextSize:fontcolor=\'$parsedDateColor\':borderw=${widget.textOutlineWidth}:bordercolor=$parsedTextOutlineColor:x=$locPosX:y=$locPosY';
     }
 
     // Check if video was added from gallery and has an audio stream, adding one if not (screen recordings can be muted for example)
@@ -342,12 +344,24 @@ class _SaveButtonState extends State<SaveButton> {
           final sessionLog = await session.getOutput();
           if (sessionLog == null || sessionLog.isEmpty) {
             Utils.logWarning('${logTag}Video has no audio stream, adding one.');
-            audioStream =
-                '-f lavfi -i anullsrc=channel_layout=mono:sample_rate=48000 -shortest';
+            audioStream = '-f lavfi -i anullsrc=channel_layout=mono:sample_rate=48000 -shortest';
             audioMap = '-map 2:a';
           }
         }
       });
+    }
+
+    if (locationOverlayPath != null) {
+      final int locationInputIndex = audioStream.isEmpty ? 2 : 3;
+      final double overlayPadding = Utils.locationOverlayPadding(
+        widget.textOutlineWidth,
+      );
+      locationInput = '-loop 1 -framerate 30 -i "$locationOverlayPath"';
+      locationVideoFilter =
+          ';[base][$locationInputIndex:v]overlay='
+          'x=W-w-40+$overlayPadding:y=H-h-40+$overlayPadding:shortest=1'
+          '[outv]';
+      locationVideoMap = '-map "[outv]"';
     }
 
     // If subtitles TextBox were not left empty, we can allow the command to render the subtitles into the video, otherwise we add empty subtitles to populate the streams with a subtitle stream, so that concat demuxer can work properly when creating a movie
@@ -401,10 +415,24 @@ class _SaveButtonState extends State<SaveButton> {
     final date =
         ',drawtext="fontfile=$fontPath:textfile=$dateTextFilePath:fontsize=$dateTextSize:fontcolor=\'$parsedDateColor\':borderw=${widget.textOutlineWidth}:bordercolor=$parsedTextOutlineColor:x=$datePosX:y=$datePosY';
 
+    final String filterOptions;
+    if (locationInput.isNotEmpty) {
+      final String locationDate =
+          'drawtext=fontfile=$fontPath:textfile=$dateTextFilePath:'
+          'fontsize=$dateTextSize:fontcolor=$parsedDateColor:'
+          'borderw=${widget.textOutlineWidth}:'
+          'bordercolor=$parsedTextOutlineColor:x=$datePosX:y=$datePosY';
+      filterOptions =
+          '-filter_complex "[1:v]$scale,$locationDate[base]'
+          '$locationVideoFilter"';
+    } else {
+      filterOptions = '-vf [in]$scale$date[out]"';
+    }
+
     // Add subtitles to the video
     final String subtitles = widget.subtitles?.isEmpty == false
-        ? '-c:s mov_text -map 1:v $audioMap -map 0:s -disposition:s:0 default'
-        : '-map 1:v $audioMap';
+        ? '-c:s mov_text $locationVideoMap $audioMap -map 0:s -disposition:s:0 default'
+        : '$locationVideoMap $audioMap';
 
     // Framerate 30, mono 48 kHz aac at 256k, yuv420p, and whichever H.264
     // encoder this build of ffmpeg actually ships (see VideoEncoder).
@@ -415,7 +443,7 @@ class _SaveButtonState extends State<SaveButton> {
     // from editors carry a timecode, which would otherwise add a tmcd data
     // track to the clip.
     final command =
-        '-i "$subtitlesPath" $trim -i "$videoPath" $audioStream $metadata -vf [in]$scale$date$locale[out]" $defaultEditSettings $subtitles -write_tmcd 0 "$finalPath" -y';
+        '-i "$subtitlesPath" $trim -i "$videoPath" $audioStream $locationInput $metadata $filterOptions $defaultEditSettings $subtitles -write_tmcd 0 "$finalPath" -y';
 
     Utils.logInfo('${logTag}FFmpeg full command: $command');
 

@@ -217,13 +217,12 @@ class _SavePhotoButtonState extends State<SavePhotoButton> {
     // Positions to render texts for the (x, y co-ordinates)
     final String datePosY = widget.isTextDate ? 'h-th-40' : '40';
     final String datePosX = widget.isTextDate ? '40' : 'w-tw-40';
-    const String locPosY = 'h-th-40';
-    const String locPosX = 'w-tw-40';
-
     const double dateTextSize = 40;
     const double locTextSize = 40;
 
-    String locale = '';
+    String locationInput = '';
+    String locationVideoFilter = '';
+    String locationVideoMap = '-map 1:v';
 
     // Copies text font for ffmpeg to storage if it was not copied yet
     final String fontPath = await Utils.copyFontToStorage();
@@ -282,12 +281,24 @@ class _SavePhotoButtonState extends State<SavePhotoButton> {
     // of ffmpeg-kit as NSNull, which crashes on [NSNull allKeys].
     await FFmpegKitConfig.setFontDirectory(fontPath, {});
 
-    if (isGeotaggingEnabled) {
-      final String locationTextFilePath = await Utils.writeLocationTxt(
-        widget.userLocation,
+    if (isGeotaggingEnabled && widget.userLocation?.isNotEmpty == true) {
+      final String locationOverlayPath = await Utils.writeLocationOverlay(
+        widget.userLocation!,
+        color: widget.dateColor,
+        outlineColor: widget.textOutlineColor,
+        outlineWidth: widget.textOutlineWidth,
+        fontSize: locTextSize,
       );
-      locale =
-          ', drawtext=textfile=$locationTextFilePath:fontfile=$fontPath:fontsize=$locTextSize:fontcolor=\'$parsedDateColor\':borderw=${widget.textOutlineWidth}:bordercolor=$parsedTextOutlineColor:x=$locPosX:y=$locPosY';
+      const int locationInputIndex = 3;
+      final double overlayPadding = Utils.locationOverlayPadding(
+        widget.textOutlineWidth,
+      );
+      locationInput = '-loop 1 -framerate 30 -i "$locationOverlayPath"';
+      locationVideoFilter =
+          ';[base][$locationInputIndex:v]overlay='
+          'x=W-w-40+$overlayPadding:y=H-h-40+$overlayPadding:shortest=1'
+          '[outv]';
+      locationVideoMap = '-map "[outv]"';
     }
 
     // We are generating a video from a photo, so we add a silent audio track
@@ -341,10 +352,24 @@ class _SavePhotoButtonState extends State<SavePhotoButton> {
     final date =
         ',drawtext="fontfile=$fontPath:textfile=$dateTextFilePath:fontsize=$dateTextSize:fontcolor=\'$parsedDateColor\':borderw=${widget.textOutlineWidth}:bordercolor=$parsedTextOutlineColor:x=$datePosX:y=$datePosY';
 
+    final String filterOptions;
+    if (locationInput.isNotEmpty) {
+      final String locationDate =
+          'drawtext=fontfile=$fontPath:textfile=$dateTextFilePath:'
+          'fontsize=$dateTextSize:fontcolor=$parsedDateColor:'
+          'borderw=${widget.textOutlineWidth}:'
+          'bordercolor=$parsedTextOutlineColor:x=$datePosX:y=$datePosY';
+      filterOptions =
+          '-filter_complex "[1:v]$scale,$locationDate[base]'
+          '$locationVideoFilter"';
+    } else {
+      filterOptions = '-vf [in]$scale$date[out]"';
+    }
+
     // Add subtitles to the video
     final String subtitles = widget.subtitles?.isEmpty == false
-        ? '-c:s mov_text -map 1:v $audioMap -map 0:s -disposition:s:0 default'
-        : '-map 1:v $audioMap';
+        ? '-c:s mov_text $locationVideoMap $audioMap -map 0:s -disposition:s:0 default'
+        : '$locationVideoMap $audioMap';
 
     // Framerate 30, mono 48 kHz aac at 256k, yuv420p, and whichever H.264
     // encoder this build of ffmpeg actually ships (see VideoEncoder).
@@ -353,7 +378,7 @@ class _SavePhotoButtonState extends State<SavePhotoButton> {
 
     // Full command to edit and save video
     final command =
-        '-i "$subtitlesPath" -loop 1 -framerate 30 -i "$photoPath" $audioStream $metadata -vf [in]$scale$date$locale[out]" $defaultEditSettings -t ${widget.photoDurationInSeconds} $subtitles "$finalPath" -y';
+        '-i "$subtitlesPath" -loop 1 -framerate 30 -i "$photoPath" $audioStream $locationInput $metadata $filterOptions $defaultEditSettings -t ${widget.photoDurationInSeconds} $subtitles "$finalPath" -y';
 
     Utils.logInfo('${logTag}FFmpeg full command: $command');
 
